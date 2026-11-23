@@ -27,3 +27,7 @@ logs/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# AI 助手本地数据 / 文档目录
+/.workbuddy/
+/docs/
