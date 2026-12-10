@@ -3,10 +3,15 @@ import { useLocation, useNavigate } from 'react-router'
 import { Eye, EyeOff, ShieldCheck, UserRound } from 'lucide-react'
 import { Button, SegmentedControl, TextField } from '@/components/ui'
 import { useAuth } from '@/lib/auth'
-import { DEMO_ACCOUNTS } from '@/lib/mock/users'
 import { ApiError } from '@/lib/api'
 
 type LoginMode = 'user' | 'admin'
+
+/** 演示账号固定写死（种子账号，见 PRD §2.3）；正式环境删除这一块 */
+const DEMO_ACCOUNTS = {
+  user: { name: '张建国', phone: '13800006027', password: '123456' },
+  admin: { name: '李国强', phone: '13900001001', password: 'admin123' },
+} as const
 
 /** 画板 1「登录」。无注册、无微信、无忘记密码、无验证码（PRD 硬约束） */
 export default function LoginPage() {
@@ -51,7 +56,7 @@ export default function LoginPage() {
 
     setLoading(true)
     try {
-      // TODO 已就位：换成真实接口后此处逻辑不变，mock API 内部走 localStorage
+      // 真实接口：POST /api/auth/login 返回 { token, user }，token 存本地后由 http.ts 自动带 Authorization
       const user = await login(phone, password, isAdmin ? 'admin' : 'user')
       // 被守卫拦下来的地址：角色对得上就送回去，否则回各自的首页
       const from = (location.state as { from?: string } | null)?.from
@@ -186,7 +191,7 @@ export default function LoginPage() {
             测试版说明
           </h2>
           <p className="mt-1 text-[11px] leading-relaxed text-ink-2">
-            当前为演示环境，数据均为模拟数据。普通账号初始密码统一为 123456，管理员为
+            数据来自后端 PostgreSQL（试点环境）。普通账号初始密码统一为 123456，管理员为
             admin123；点击下方账号可自动填入。
           </p>
 

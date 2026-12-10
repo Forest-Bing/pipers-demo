@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { ChevronRight, SearchX } from 'lucide-react'
 import { MobileShell, NavText } from '@/components/layout/MobileShell'
 import { EmptyState, KeypointIcon, SearchField } from '@/components/ui'
-import { keypoints } from '@/lib/mock/keypoints'
+import { useStore } from '@/lib/store'
 import { KEYPOINT_TYPE_LABEL, type KeypointFilter } from '@/lib/mock/types'
 import { formatDistance } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -19,6 +19,7 @@ const FILTERS: { value: KeypointFilter; label: string }[] = [
 /** 画板 7「关键点选择器」。独立路由 /mark/new/keypoint，方便做返回 */
 export default function KeypointPickerPage() {
   const navigate = useNavigate()
+  const { keypoints } = useStore()
   const [keyword, setKeyword] = useState('')
   const [filter, setFilter] = useState<KeypointFilter>('all')
 
@@ -29,7 +30,7 @@ export default function KeypointPickerPage() {
       .filter((k) => (kw ? k.code.toLowerCase().includes(kw) || k.name.toLowerCase().includes(kw) : true))
       .slice()
       .sort((a, b) => a.distance - b.distance)
-  }, [keyword, filter])
+  }, [keypoints, keyword, filter])
 
   const choose = (id: string, lng: number, lat: number) => {
     // TODO: GET /api/keypoints/:id 校验台账状态

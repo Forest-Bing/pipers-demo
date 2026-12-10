@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ClusterBubble, CurrentLocationDot, KeypointIcon, MarkPin } from '@/components/ui'
-import { keypoints } from '@/lib/mock/keypoints'
-import { KEYPOINT_TYPE_LABEL, type Keypoint } from '@/lib/mock/types'
+import { ApiError, marksApi } from '@/lib/api'
+import { KEYPOINT_TYPE_LABEL, type Keypoint, type Mark } from '@/lib/mock/types'
 import { useStore } from '@/lib/store'
 import {
   useCurrentLocation,
@@ -11,6 +11,7 @@ import {
   useMapSize,
   useMapTick,
 } from '@/lib/map-runtime'
+import ZoomHint from './ZoomHint'
 
 /**
  * 地图覆盖物（React 叠加层，不用 `AMap.Marker`）。
@@ -33,6 +34,10 @@ const KEYPOINT_ZOOM = 15
 const CLUSTER_CELL = 72
 /** 视口外扩边距。0 = 锚点必须在视口内；给正数会让贴边的图钉被容器裁掉半个，很难看 */
 const VIEW_PAD = 0
+/** 视图停稳后等多久再请求，避免拖动过程中每帧打一次接口 */
+const FETCH_DEBOUNCE = 260
+/** 后端 zoom<12 返回 413 的同一口径（PRD §3.1），放大一档即可通过 */
+const MIN_ZOOM = 12
 
 interface ProjectedMark {
   id: string
@@ -53,7 +58,7 @@ export default function MapOverlay() {
   const map = useMapInstance()
   const tick = useMapTick()
   const navigate = useNavigate()
-  const { marks, toast } = useStore()
+  const { marks, keypoints, toast } = useStore()
   const [kindFilter] = useKindFilter()
   const here = useCurrentLocation()
   const hostRef = useRef<HTMLDivElement>(null)
@@ -73,6 +78,61 @@ export default function MapOverlay() {
   const w = size.width
   const h = size.height
 
+  /**
+   * 视野内标记：由后端按 `zoom + bbox` 过滤（PRD §3.1 / §8-2）。
+   * 不直接用 store 的全量 `marks` —— 那样「拖动后只加载视野内」无从体现。
+   * `zoom<12` 时后端回 413，这里退化为空集并挂出「请放大地图查看」。
+   */
+  const [viewportMarks, setViewportMarks] = useState<Mark[]>([])
+  const [zoomLow, setZoomLow] = useState(false)
+
+  useEffect(() => {
+    if (!map || !ownsMap) return
+
+    let timer: number | undefined
+    let seq = 0
+    let disposed = false
+
+    const load = async () => {
+      const mine = ++seq
+      const bounds = map.getBounds?.()
+      const sw = bounds?.getSouthWest()
+      const ne = bounds?.getNorthEast()
+      const bbox: [number, number, number, number] | undefined =
+        sw && ne ? [sw.getLng(), sw.getLat(), ne.getLng(), ne.getLat()] : undefined
+
+      try {
+        const rows = await marksApi.list({ zoom: map.getZoom(), bbox })
+        if (disposed || mine !== seq) return
+        setViewportMarks(rows)
+        setZoomLow(false)
+      } catch (err) {
+        if (disposed || mine !== seq) return
+        // 413 是「缩放不够」的正常业务分支；其余错误交给 store 的统一出口，不在这里重复弹
+        if (err instanceof ApiError && err.status === 413) {
+          setViewportMarks([])
+          setZoomLow(true)
+        }
+      }
+    }
+
+    const schedule = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => void load(), FETCH_DEBOUNCE)
+    }
+
+    schedule()
+    const events = ['moveend', 'zoomend', 'complete'] as const
+    events.forEach((name) => map.on(name, schedule))
+
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      events.forEach((name) => map.off(name, schedule))
+    }
+    // `marks` 进依赖：新建 / 删除 / 手动刷新后按当前视野重拉一次
+  }, [map, ownsMap, marks])
+
   const view = useMemo(() => {
     if (!map || !ownsMap || !w || !h) {
       return {
@@ -89,7 +149,7 @@ export default function MapOverlay() {
 
     // —— 标记：始终显示独立图钉（量级是「当天现场记录」，不会到聚合的量级）
     const pins: ProjectedMark[] = []
-    for (const mark of marks) {
+    for (const mark of viewportMarks) {
       if (kindFilter !== 'all' && mark.kind !== kindFilter) continue
       const p = project(mark.lng, mark.lat)
       if (!visible(p.x, p.y)) continue
@@ -131,7 +191,7 @@ export default function MapOverlay() {
 
     return { pins, clusters, here: herePoint }
     // tick 只是「视图变了」的信号，参与依赖以触发重算
-  }, [map, w, h, marks, here, kindFilter, tick])
+  }, [map, w, h, viewportMarks, keypoints, here, kindFilter, tick])
 
   // 容器始终挂载：`ownsMap` 要靠它的父节点判断归属，不能提前 return
   const zoomToCluster = (c: ProjectedCluster) => {
@@ -201,6 +261,15 @@ export default function MapOverlay() {
         >
           <CurrentLocationDot size={8} />
         </div>
+      ) : null}
+
+      {/* zoom<12：后端 413 已接住，这里给出口。放大一档正好越过门槛 */}
+      {zoomLow ? (
+        <ZoomHint
+          detail={`当前缩放级别过低，放大到 ${MIN_ZOOM} 级以上即可查看视野内的标记`}
+          actionLabel={`放大到 ${MIN_ZOOM} 级`}
+          onLocate={() => map?.setZoom(MIN_ZOOM)}
+        />
       ) : null}
     </div>
   )

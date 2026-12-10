@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pause, Play, Trash2 } from 'lucide-react'
+import { assetUrl } from '@/lib/api/http'
 import { cn } from '@/lib/cn'
 import { formatDuration } from '@/lib/format'
 
@@ -11,6 +12,8 @@ const WAVE = [
 
 interface AudioBarProps {
   duration: number
+  /** 真实音频地址：已上传的是 `/api/uploads/...`，刚录完的是 `blob:`；不传则只做视觉状态 */
+  src?: string
   /** 录音中状态：显示红点 + 计时，可删除 */
   recording?: boolean
   onDelete?: () => void
@@ -21,12 +24,41 @@ interface AudioBarProps {
 
 export function AudioBar({
   duration,
+  src,
   recording = false,
   onDelete,
   tone = 'info',
   className,
 }: AudioBarProps) {
   const [playing, setPlaying] = useState(false)
+  const audioRef = useRef<HTMLAudioElement>(null)
+
+  // 卸载时停掉播放，避免路由切换后还在响
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause()
+    }
+  }, [])
+
+  const toggle = async () => {
+    const el = audioRef.current
+    if (!el) {
+      setPlaying((p) => !p)
+      return
+    }
+    if (playing) {
+      el.pause()
+      setPlaying(false)
+      return
+    }
+    try {
+      await el.play()
+      setPlaying(true)
+    } catch {
+      // 浏览器拒绝自动播放 / 音频源失效：保持未播放态即可，不弹错
+      setPlaying(false)
+    }
+  }
 
   return (
     <div
@@ -38,7 +70,7 @@ export function AudioBar({
       <button
         type="button"
         aria-label={playing ? '暂停' : '播放'}
-        onClick={() => setPlaying((p) => !p)}
+        onClick={() => void toggle()}
         className={cn(
           'flex size-8 shrink-0 items-center justify-center rounded-full text-white transition-transform duration-240 ease-glass active:scale-95',
           tone === 'alert' ? 'bg-alert' : 'bg-info',
@@ -77,6 +109,17 @@ export function AudioBar({
         >
           <Trash2 size={15} strokeWidth={1.8} />
         </button>
+      ) : null}
+
+      {src ? (
+        <audio
+          ref={audioRef}
+          src={assetUrl(src)}
+          preload="metadata"
+          onEnded={() => setPlaying(false)}
+          onPause={() => setPlaying(false)}
+          className="hidden"
+        />
       ) : null}
     </div>
   )

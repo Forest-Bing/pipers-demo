@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Filter, X } from 'lucide-react'
 import { AdminLayout } from '@/components/layout/AdminLayout'
 import MapBackdrop from '@/components/map/MapBackdrop'
@@ -12,17 +12,37 @@ import {
   MarkPin,
   TextButton,
 } from '@/components/ui'
+import { marksApi } from '@/lib/api'
+import { assetUrl } from '@/lib/api/http'
 import { useStore } from '@/lib/store'
+import type { Mark } from '@/lib/mock/types'
 import { formatDate, formatLngLat, formatTime } from '@/lib/format'
 import { cn } from '@/lib/cn'
 
 /** 画板 11「管理后台 · 标记管理 + 详情抽屉」 */
 export default function MarksPage() {
-  const { marks, deleteMark, toast } = useStore()
+  const { deleteMark, toast } = useStore()
+  // 列表走服务端查询（时间倒序），不依赖地图页的 store 快照
+  const [rows, setRows] = useState<Mark[]>([])
+  const [total, setTotal] = useState(0)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
-  const active = marks.find((m) => m.id === activeId)
+  const load = useCallback(async () => {
+    try {
+      const page = await marksApi.listAdmin({ page: 1, pageSize: 50 })
+      setRows(page.rows)
+      setTotal(page.total)
+    } catch {
+      // 首屏失败由 store 的 toast 兜底；这里静默，避免重复弹两条
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const active = rows.find((m) => m.id === activeId)
 
   const closeDrawer = () => {
     setActiveId(null)
@@ -34,6 +54,7 @@ export default function MarksPage() {
     if (!ok) return
     closeDrawer()
     toast('标记已删除')
+    await load()
   }
 
   return (
@@ -41,30 +62,39 @@ export default function MarksPage() {
       <div className="flex items-center gap-3">
         <h1 className="text-[20px] font-semibold text-ink">标记管理</h1>
         <span className="rounded-md bg-ink/[0.06] px-2 py-0.5 text-[12px] text-ink-2">
-          共 {marks.length} 条
+          共 {total} 条
         </span>
       </div>
 
       <div className="mt-4 flex flex-col gap-2.5">
-        {marks.length === 0 ? (
+        {rows.length === 0 ? (
           <EmptyState
             icon={Filter}
             title="暂无标记"
             description="现场提交标记后会出现在这里。"
           />
         ) : (
-          marks.map((mark) => (
+          rows.map((mark) => (
             <article
               key={mark.id}
               className="card flex items-start gap-3.5 p-3.5 transition-colors duration-240 hover:border-info/30"
             >
-              <span
-                className={cn(
-                  'size-14 shrink-0 rounded-[8px] bg-gradient-to-br',
-                  mark.photos[0] ?? 'from-stone-200 via-stone-300 to-stone-400',
-                )}
-                aria-hidden
-              />
+              {mark.photos[0] ? (
+                <img
+                  src={assetUrl(mark.photos[0])}
+                  alt="现场照片"
+                  className="size-14 shrink-0 rounded-[8px] bg-canvas object-cover"
+                  loading="lazy"
+                />
+              ) : (
+                <span
+                  className={cn(
+                    'size-14 shrink-0 rounded-[8px] bg-gradient-to-br',
+                    'from-stone-200 via-stone-300 to-stone-400',
+                  )}
+                  aria-hidden
+                />
+              )}
 
               <div className="min-w-0 flex-1">
                 <p className="line-clamp-2 text-[13px] leading-relaxed text-ink">
@@ -110,14 +140,15 @@ export default function MarksPage() {
               <div className="mt-3 flex flex-col gap-2">
                 {active.photos.length > 0 ? (
                   active.photos.map((photo, i) => (
-                    <span
+                    <img
                       key={i}
+                      src={assetUrl(photo)}
+                      alt={`现场照片 ${i + 1}`}
+                      loading="lazy"
                       className={cn(
-                        'w-full rounded-[8px] bg-gradient-to-br',
+                        'w-full rounded-[8px] bg-canvas object-cover',
                         i === 0 ? 'h-[180px]' : 'h-[96px]',
-                        photo,
                       )}
-                      aria-hidden
                     />
                   ))
                 ) : (
@@ -131,7 +162,7 @@ export default function MarksPage() {
 
               {active.audio ? (
                 <div className="mt-3">
-                  <AudioBar duration={active.audio.duration} />
+                  <AudioBar duration={active.audio.duration} src={active.audio.url} />
                 </div>
               ) : null}
 

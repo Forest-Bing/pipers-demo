@@ -1,17 +1,19 @@
 import { ChevronDown, Layers, Locate, Minus, Plus } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import MapCanvas from '@/components/map/MapCanvas'
-import { activePipeline } from '@/lib/mock/pipelines'
 import MapOverlay from '@/components/map/MapOverlay'
 import ZoomHint from '@/components/map/ZoomHint'
 import Sidebar from '@/components/desktop/Sidebar'
 import { locate } from '@/lib/amap'
 import { setCurrentLocation, useMapInstance } from '@/lib/map-runtime'
+import { useStore } from '@/lib/store'
 
 /** 桌面端地图主界面（设计稿画板 2:219，1440 × 900） */
 export default function MapPageDesktop({ showZoomHint = false }: { showZoomHint?: boolean }) {
   const navigate = useNavigate()
   const map = useMapInstance()
+  const { pipelines } = useStore()
+  const activePipeline = pipelines[0]
 
   const zoomBy = (delta: number) => {
     if (!map) return
@@ -49,7 +51,7 @@ export default function MapPageDesktop({ showZoomHint = false }: { showZoomHint?
           type="button"
           className="glass absolute left-4 top-3 flex h-11 items-center gap-2 px-4 text-[13px] text-ink"
         >
-          {activePipeline.name}
+          {activePipeline?.name ?? '管段'}
           <ChevronDown size={14} strokeWidth={2} className="text-ink-2" />
         </button>
 

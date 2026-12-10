@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { ImagePlus, MapPin, Mic, Plus } from 'lucide-react'
+import { CircleStop, ImagePlus, MapPin, Mic, Plus } from 'lucide-react'
 import { MobileShell, NavText } from '@/components/layout/MobileShell'
 import {
   AudioBar,
@@ -13,8 +13,9 @@ import {
 } from '@/components/ui'
 import LandingPointSheet, { type LandingChoice } from '@/components/map/LandingPointSheet'
 import { useStore } from '@/lib/store'
+import { ApiError, upload } from '@/lib/api'
+import { compressImage, MAX_AUDIO_SECONDS } from '@/lib/media'
 import { MAP_CENTER } from '@/lib/amap'
-import { findKeypoint } from '@/lib/mock/keypoints'
 import { KEYPOINT_TYPE_LABEL, type MarkKind } from '@/lib/mock/types'
 import { formatLngLat } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -22,29 +23,26 @@ import { cn } from '@/lib/cn'
 /** 画板 5 的示例文案，作为描述默认值（计数器按实际长度实时算，不硬编码） */
 const DEFAULT_DESC = 'K318+600 处管线上方发现第三方施工取土，已现场制止并拍照留证'
 
-/** 现场照片占位：渐变色块，避免引入真人照片 */
-const PHOTO_POOL = [
-  'from-amber-200 via-stone-300 to-stone-500',
-  'from-stone-400 via-amber-100 to-stone-300',
-  'from-emerald-200 via-stone-300 to-stone-400',
-  'from-sky-200 via-stone-200 to-stone-400',
-  'from-orange-200 via-stone-300 to-stone-500',
-]
-const INITIAL_PHOTOS = PHOTO_POOL.slice(0, 4)
-const DEFAULT_AUDIO = 37
 const DEFAULT_LNG = MAP_CENTER[0]
 const DEFAULT_LAT = MAP_CENTER[1]
+
+interface AudioDraft {
+  url: string
+  duration: number
+  size: number
+}
 
 /** 画板 5「添加标记 · 表单」。路由 /mark/new，可带 ?lng=&lat=&src=&keypointId=；带 ?edit=<id> 时为编辑态 */
 export default function NewMarkPage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
-  const { marks, createMark, updateMark, saveDraft, toast } = useStore()
+  const { marks, keypoints, ready, createMark, updateMark, toast } = useStore()
 
   const editId = params.get('edit') ?? undefined
   const editing = editId ? marks.find((m) => m.id === editId) : undefined
+  /** 深链/刷新进编辑态时，store 还在拉数据：先别用「新建」的默认值初始化表单 */
+  const editLoading = Boolean(editId) && !editing
 
-  // TODO: GET /api/keypoints/:id 校验并补齐关键点信息
   const [keypointId, setKeypointId] = useState<string | undefined>(
     editing?.keypointId ?? params.get('keypointId') ?? undefined,
   )
@@ -56,23 +54,72 @@ export default function NewMarkPage() {
 
   const [kind, setKind] = useState<MarkKind>(editing?.kind ?? 'alert')
   const [desc, setDesc] = useState(editing?.description ?? DEFAULT_DESC)
-  const [photos, setPhotos] = useState<string[]>(editing?.photos ?? INITIAL_PHOTOS)
-  const [audio, setAudio] = useState<number | null>(
-    editing ? (editing.audio?.duration ?? null) : DEFAULT_AUDIO,
+  const [photos, setPhotos] = useState<string[]>(editing?.photos ?? [])
+  const [audio, setAudio] = useState<AudioDraft | null>(
+    editing?.audio?.url
+      ? { url: editing.audio.url, duration: editing.audio.duration, size: editing.audio.size ?? 0 }
+      : null,
   )
   const [sheetOpen, setSheetOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [uploading, setUploading] = useState(false)
+
+  // 录音状态
+  const [recording, setRecording] = useState(false)
+  const [seconds, setSeconds] = useState(0)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const startedAtRef = useRef(0)
+  const timerRef = useRef<number | null>(null)
+
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const albumRef = useRef<HTMLInputElement>(null)
 
   /** 打开表单时的快照，用于「是否有改动」判断 */
   const initial = useRef({ kind, desc, photoCount: photos.length, audio, lng, lat })
-  const keypoint = findKeypoint(keypointId)
-  const canSubmit = desc.trim().length > 0 && !submitting
+
+  /**
+   * 编辑态数据后到（深链、刷新、或 store 里还没有这条）时补一次表单填充。
+   * 只在「首次拿到这条标记」时执行，避免编辑过程中被后台刷新覆盖。
+   */
+  const seededRef = useRef<string | null>(editing?.id ?? null)
+  useEffect(() => {
+    if (!editing || seededRef.current === editing.id) return
+    seededRef.current = editing.id
+    setKeypointId(editing.keypointId)
+    setLng(editing.lng)
+    setLat(editing.lat)
+    setKind(editing.kind)
+    setDesc(editing.description)
+    setPhotos(editing.photos)
+    const seededAudio = editing.audio?.url
+      ? {
+          url: editing.audio.url,
+          duration: editing.audio.duration,
+          size: editing.audio.size ?? 0,
+        }
+      : null
+    setAudio(seededAudio)
+    initial.current = {
+      kind: editing.kind,
+      desc: editing.description,
+      photoCount: editing.photos.length,
+      audio: seededAudio,
+      lng: editing.lng,
+      lat: editing.lat,
+    }
+  }, [editing])
+  const keypoint = useMemo(
+    () => keypoints.find((k) => k.id === keypointId),
+    [keypoints, keypointId],
+  )
+  const canSubmit = desc.trim().length > 0 && !submitting && !uploading && !recording
   const dirty =
     kind !== initial.current.kind ||
     desc !== initial.current.desc ||
     photos.length !== initial.current.photoCount ||
-    audio !== initial.current.audio ||
+    audio?.url !== initial.current.audio?.url ||
     lng !== initial.current.lng ||
     lat !== initial.current.lat
 
@@ -82,10 +129,89 @@ export default function NewMarkPage() {
       ? '当前位置'
       : '此处（长按拾取）'
 
-  const addPhoto = () => {
-    if (photos.length >= 9) return
-    setPhotos((list) => [...list, PHOTO_POOL[list.length % PHOTO_POOL.length]])
+  // ---------------------------------------------------------------- 照片：选图 → 压缩 → 上传
+
+  const pickPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    const room = 9 - photos.length
+    if (room <= 0) {
+      toast('最多 9 张照片')
+      return
+    }
+
+    setUploading(true)
+    try {
+      const urls: string[] = []
+      for (const file of Array.from(files).slice(0, room)) {
+        const compressed = await compressImage(file)
+        urls.push(await upload(compressed, 'image'))
+      }
+      setPhotos((list) => [...list, ...urls])
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : '照片上传失败，请重试', 'danger')
+    } finally {
+      setUploading(false)
+    }
   }
+
+  // ---------------------------------------------------------------- 录音：MediaRecorder ≤60s
+
+  const stopRecording = () => {
+    const rec = recorderRef.current
+    if (rec && rec.state !== 'inactive') rec.stop()
+  }
+
+  const startRecording = async () => {
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      toast('当前浏览器不支持录音，可跳过', 'danger')
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const rec = new MediaRecorder(stream)
+      chunksRef.current = []
+      rec.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data)
+      }
+      rec.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop())
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current)
+          timerRef.current = null
+        }
+        setRecording(false)
+
+        const elapsed = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000))
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        setSeconds(0)
+        if (blob.size === 0) return
+        try {
+          const url = await upload(blob, 'audio')
+          setAudio({ url, duration: elapsed, size: blob.size })
+        } catch (err) {
+          toast(err instanceof ApiError ? err.message : '录音上传失败', 'danger')
+        }
+      }
+
+      recorderRef.current = rec
+      startedAtRef.current = Date.now()
+      rec.start()
+      setRecording(true)
+      setSeconds(0)
+      timerRef.current = window.setInterval(() => {
+        setSeconds((prev) => {
+          const next = prev + 1
+          if (next >= MAX_AUDIO_SECONDS) stopRecording()
+          return Math.min(next, MAX_AUDIO_SECONDS)
+        })
+      }, 1000)
+    } catch {
+      // 拒绝授权 / 无设备：降级为「录音不可用」，不阻塞提交
+      toast('麦克风不可用，已跳过录音', 'danger')
+    }
+  }
+
+  // ---------------------------------------------------------------- 提交
 
   const submit = async () => {
     if (!canSubmit) return
@@ -98,10 +224,13 @@ export default function NewMarkPage() {
       description: desc.trim(),
       keypointId: keypoint?.id,
       photos,
-      audio: audio === null ? undefined : { duration: audio },
+      // 编辑态若原本已有录音且没换过，就不要重复追加（后端会 409）
+      audio:
+        audio && (!editing?.audio || audio.url !== editing.audio.url)
+          ? { url: audio.url, duration: audio.duration, size: audio.size }
+          : undefined,
     }
 
-    // 编辑态：只回写内容字段，创建人与创建时间由 mock API 保持不变
     if (editing) {
       const saved = await updateMark(editing.id, payload)
       setSubmitting(false)
@@ -112,27 +241,10 @@ export default function NewMarkPage() {
       return
     }
 
-    // 创建态：标题、创建人、时间都由 mock API 根据「当前登录人」生成
     const created = await createMark(payload)
     setSubmitting(false)
     if (created) {
       toast('标记已提交', 'success')
-      navigate('/')
-    }
-  }
-
-  const handleDraft = async () => {
-    const ok = await saveDraft({
-      kind,
-      lng,
-      lat,
-      description: desc.trim(),
-      keypointId: keypoint?.id,
-      photos,
-      audio: audio === null ? undefined : { duration: audio },
-    })
-    if (ok) {
-      toast('已存为草稿，待同步 +1')
       navigate('/')
     }
   }
@@ -165,7 +277,13 @@ export default function NewMarkPage() {
     setSrc(choice.kind)
   }
 
-  return (
+  return editLoading ? (
+    <MobileShell title="编辑标记" left={<NavText tone="ink" onClick={() => navigate(-1)}>返回</NavText>}>
+      <div className="grid place-items-center py-24 text-[13px] text-ink/50">
+        {ready ? '未找到这条标记' : '正在加载标记…'}
+      </div>
+    </MobileShell>
+  ) : (
     <MobileShell
       title={editing ? '编辑标记' : '新建标记'}
       left={
@@ -242,36 +360,79 @@ export default function NewMarkPage() {
             className="mt-3"
             photos={photos}
             max={9}
-            onAdd={addPhoto}
+            onAdd={() => albumRef.current?.click()}
             onRemove={(i) => setPhotos((list) => list.filter((_, idx) => idx !== i))}
           />
           <div className="mt-2.5 flex items-center gap-5">
-            <TextButton onClick={addPhoto} className="inline-flex items-center gap-1">
+            <TextButton
+              onClick={() => cameraRef.current?.click()}
+              className="inline-flex items-center gap-1"
+            >
               <Plus size={13} strokeWidth={2.2} />
               拍照
             </TextButton>
-            <TextButton onClick={addPhoto} className="inline-flex items-center gap-1">
+            <TextButton
+              onClick={() => albumRef.current?.click()}
+              className="inline-flex items-center gap-1"
+            >
               <ImagePlus size={13} strokeWidth={2} />
               从相册选择
             </TextButton>
+            {uploading ? <span className="text-[11px] text-ink-2">上传中…</span> : null}
           </div>
+          {/* 两个入口：capture 直接调相机，另一个走相册；选完即压缩上传 */}
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              void pickPhotos(e.target.files)
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={albumRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void pickPhotos(e.target.files)
+              e.target.value = ''
+            }}
+          />
         </section>
 
         {/* 5. 录音 */}
         <section className="card p-4">
           <h3 className="text-[13px] font-medium text-ink">录音</h3>
           <div className="mt-3">
-            {audio === null ? (
+            {recording ? (
               <button
                 type="button"
-                onClick={() => setAudio(DEFAULT_AUDIO)}
+                onClick={stopRecording}
+                className="flex h-12 w-full items-center justify-center gap-1.5 rounded-control border border-alert/40 bg-alert/[0.06] text-[13px] text-alert"
+              >
+                <CircleStop size={15} strokeWidth={1.8} />
+                停止录音 · {seconds}s
+              </button>
+            ) : audio ? (
+              <AudioBar
+                duration={audio.duration}
+                src={audio.url}
+                onDelete={() => setAudio(null)}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => void startRecording()}
                 className="flex h-12 w-full items-center justify-center gap-1.5 rounded-control border border-dashed border-ink-2/35 text-[13px] text-ink-2 transition-colors duration-240 hover:border-info/50 hover:text-info"
               >
                 <Mic size={15} strokeWidth={1.8} />
                 点击录音
               </button>
-            ) : (
-              <AudioBar recording tone="alert" duration={audio} onDelete={() => setAudio(null)} />
             )}
           </div>
           <p className="mt-2 text-[12px] leading-tight text-ink-2">最长 60 秒，超时自动停止</p>
@@ -280,16 +441,11 @@ export default function NewMarkPage() {
 
       {/* 底部固定玻璃操作条 */}
       <div className="glass-bar fixed inset-x-0 bottom-0 z-30 flex items-center gap-3 border-t border-hairline px-4 pb-[calc(12px_+_env(safe-area-inset-bottom))] pt-3">
-        {editing ? null : (
-          <TextButton tone="muted" onClick={handleDraft} className="shrink-0">
-            存为草稿
-          </TextButton>
-        )}
         <Button
           onClick={submit}
           disabled={!canSubmit}
           loading={submitting}
-          className={cn('ml-auto h-12 rounded-[14px]', editing ? 'w-full' : 'w-[60%]')}
+          className="ml-auto h-12 w-full rounded-[14px]"
         >
           提交标记
         </Button>

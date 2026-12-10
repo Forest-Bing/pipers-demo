@@ -10,24 +10,23 @@ import {
 } from 'react'
 import {
   ApiError,
-  demoApi,
+  keypointsApi,
   marksApi,
+  pipelinesApi,
   usersApi,
   type MarkInput,
   type UserInput,
 } from './api'
-import { loadDb } from './api/db'
-import type { Mark, User, UserStatus } from './mock/types'
+import { useAuth } from './auth'
+import type { Keypoint, Mark, Pipeline, User, UserStatus } from './mock/types'
 
 /**
- * 前端数据仓库：把 mock API 的结果缓存在内存里，供各页面同步渲染。
+ * 前端数据仓库：所有数据来自后端（`./api` → `/api/*`），首帧不再读 localStorage。
  *
- * 读：首次渲染直接用 localStorage 里的快照（不闪空态），随后再走一次
- *     `marksApi.list()` / `usersApi.list()` 做「revalidate」，等价于 SWR 的第一层。
- * 写：一律调 mock API —— 它会写 localStorage 与审计日志；成功后把返回值合并回内存。
- *     失败时 toast 出 `ApiError.message`，不改内存态，页面看到的就是「没成功」。
- *
- * 接后端时只需把 `./api` 换成 fetch 实现，本文件不用动。
+ * - `ready=false` 时页面要显示 loading 态：RDS Serverless 冷启动会有 3–8 秒唤醒
+ *   （plan §S1），这段时间不能白屏。
+ * - 写操作一律先落库再把返回值合并回内存；失败统一 toast `ApiError.message`。
+ * - `users` 只有管理员能取（`/api/admin/users` 是 admin-only），普通用户拿到空数组。
  */
 
 export interface ToastItem {
@@ -39,21 +38,20 @@ export interface ToastItem {
 interface StoreValue {
   marks: Mark[]
   users: User[]
-  /** 首帧来自 localStorage 快照，ready=false 表示还没跟 mock API 对齐 */
+  keypoints: Keypoint[]
+  pipelines: Pipeline[]
+  /** false 表示首屏数据还在路上 */
   ready: boolean
+  refresh: () => Promise<void>
   createMark: (input: MarkInput) => Promise<Mark | null>
   updateMark: (id: string, patch: Partial<MarkInput>) => Promise<Mark | null>
   deleteMark: (id: string) => Promise<boolean>
-  /** 弱网草稿：入本地队列，地图上显示「待同步 N 条」 */
-  saveDraft: (input: Omit<MarkInput, 'pending'>) => Promise<boolean>
   addUser: (input: UserInput) => Promise<User | null>
   updateUser: (
     id: string,
     patch: Partial<Omit<UserInput, 'password'>> & { status?: UserStatus },
   ) => Promise<User | null>
   resetUserPassword: (id: string) => Promise<string | null>
-  syncDrafts: () => Promise<number | null>
-  resetDemo: () => Promise<void>
   toasts: ToastItem[]
   toast: (message: string, tone?: ToastItem['tone']) => void
   dismissToast: (id: number) => void
@@ -62,15 +60,13 @@ interface StoreValue {
 const StoreContext = createContext<StoreValue | null>(null)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  // 首帧快照：localStorage 里没有就回种子，且只读一次
-  const snapshot = useRef<{ marks: Mark[]; users: User[] } | null>(null)
-  if (snapshot.current === null) {
-    const db = loadDb()
-    snapshot.current = { marks: db.marks, users: db.users }
-  }
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
 
-  const [marks, setMarks] = useState<Mark[]>(snapshot.current.marks)
-  const [users, setUsers] = useState<User[]>(snapshot.current.users)
+  const [marks, setMarks] = useState<Mark[]>([])
+  const [users, setUsers] = useState<User[]>([])
+  const [keypoints, setKeypoints] = useState<Keypoint[]>([])
+  const [pipelines, setPipelines] = useState<Pipeline[]>([])
   const [ready, setReady] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const seq = useRef(0)
@@ -97,17 +93,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [toast],
   )
 
-  // 与 mock API 对齐一次（数据量很小，全量拉）
+  /** 全量拉一次（数据量小：标记个位、用户 53、关键点 20） */
+  const fetchAll = useCallback(async () => {
+    const [nextMarks, nextKeypoints, nextPipelines, nextUsers] = await Promise.all([
+      marksApi.list(),
+      keypointsApi.list(),
+      pipelinesApi.list(),
+      // /api/admin/users 是 admin-only，普通用户直接跳过，省一次 403
+      isAdmin ? usersApi.list() : Promise.resolve([] as User[]),
+    ])
+    setMarks(nextMarks)
+    setKeypoints(nextKeypoints)
+    setPipelines(nextPipelines)
+    setUsers(nextUsers)
+  }, [isAdmin])
+
+  // 登录身份变了就重新拉；未登录时清空，别把上个账号的数据留在内存里
   useEffect(() => {
+    if (!user) {
+      setMarks([])
+      setUsers([])
+      setKeypoints([])
+      setPipelines([])
+      setReady(false)
+      return
+    }
+
     let alive = true
+    setReady(false)
     void (async () => {
       try {
-        const [nextMarks, nextUsers] = await Promise.all([marksApi.list(), usersApi.list()])
-        if (!alive) return
-        setMarks(nextMarks)
-        setUsers(nextUsers)
-      } catch {
-        // 后台对齐失败不打扰用户，继续用快照渲染
+        await fetchAll()
+      } catch (err) {
+        if (alive) report(err, '数据读取失败，请检查后端是否已启动')
       } finally {
         if (alive) setReady(true)
       }
@@ -115,7 +133,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false
     }
-  }, [])
+  }, [user, fetchAll, report])
+
+  const refresh = useCallback(async () => {
+    try {
+      await fetchAll()
+    } catch (err) {
+      report(err, '刷新失败，请稍后重试')
+    }
+  }, [fetchAll, report])
 
   const createMark = useCallback(
     async (input: MarkInput) => {
@@ -159,25 +185,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [report],
   )
 
-  const saveDraft = useCallback(
-    async (input: Omit<MarkInput, 'pending'>) => {
-      try {
-        await marksApi.saveDraft(input)
-        return true
-      } catch (err) {
-        report(err, '草稿保存失败')
-        return false
-      }
-    },
-    [report],
-  )
-
   const addUser = useCallback(
     async (input: UserInput) => {
       try {
-        const user = await usersApi.create(input)
-        setUsers((list) => [user, ...list])
-        return user
+        const created = await usersApi.create(input)
+        setUsers((list) => [created, ...list])
+        return created
       } catch (err) {
         report(err, '账号创建失败')
         return null
@@ -192,9 +205,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       patch: Partial<Omit<UserInput, 'password'>> & { status?: UserStatus },
     ) => {
       try {
-        const user = await usersApi.update(id, patch)
-        setUsers((list) => list.map((u) => (u.id === id ? user : u)))
-        return user
+        const updated = await usersApi.update(id, patch)
+        setUsers((list) => list.map((u) => (u.id === id ? updated : u)))
+        return updated
       } catch (err) {
         report(err, '账号更新失败')
         return null
@@ -206,8 +219,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const resetUserPassword = useCallback(
     async (id: string) => {
       try {
-        const password = await usersApi.resetPassword(id)
-        return password
+        return await usersApi.resetPassword(id)
       } catch (err) {
         report(err, '重置密码失败')
         return null
@@ -216,43 +228,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [report],
   )
 
-  const syncDrafts = useCallback(async () => {
-    try {
-      const count = await marksApi.syncDrafts()
-      const next = await marksApi.list()
-      setMarks(next)
-      return count
-    } catch (err) {
-      report(err, '同步失败，请稍后重试')
-      return null
-    }
-  }, [report])
-
-  const resetDemo = useCallback(async () => {
-    try {
-      const db = await demoApi.reset()
-      setMarks(db.marks)
-      setUsers(db.users)
-      toast('演示数据已重置', 'success')
-    } catch (err) {
-      report(err, '重置失败')
-    }
-  }, [report, toast])
-
   const value = useMemo<StoreValue>(
     () => ({
       marks,
       users,
+      keypoints,
+      pipelines,
       ready,
+      refresh,
       createMark,
       updateMark,
       deleteMark,
-      saveDraft,
       addUser,
       updateUser,
       resetUserPassword,
-      syncDrafts,
-      resetDemo,
       toasts,
       toast,
       dismissToast,
@@ -260,16 +249,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [
       marks,
       users,
+      keypoints,
+      pipelines,
       ready,
+      refresh,
       createMark,
       updateMark,
       deleteMark,
-      saveDraft,
       addUser,
       updateUser,
       resetUserPassword,
-      syncDrafts,
-      resetDemo,
       toasts,
       toast,
       dismissToast,

@@ -1,8 +1,9 @@
 import { Camera, Plus } from 'lucide-react'
+import { assetUrl } from '@/lib/api/http'
 import { cn } from '@/lib/cn'
 
 interface PhotoGridProps {
-  /** 每项是 Tailwind 渐变类名，模拟现场照片 */
+  /** 图片地址：已上传的是 `/api/uploads/...` 相对路径，未上传的是 `blob:` 预览地址 */
   photos: string[]
   max?: number
   onAdd?: () => void
@@ -10,7 +11,7 @@ interface PhotoGridProps {
   className?: string
 }
 
-/** 3×3 九宫格。已上传为色块+序号，空位为虚线框 */
+/** 3×3 九宫格。已有为真图，空位为虚线框 */
 export function PhotoGrid({ photos, max = 9, onAdd, onRemove, className }: PhotoGridProps) {
   const slots = Array.from({ length: max }, (_, i) => photos[i])
   return (
@@ -22,11 +23,14 @@ export function PhotoGrid({ photos, max = 9, onAdd, onRemove, className }: Photo
             type="button"
             onClick={() => onRemove?.(i)}
             aria-label={`删除第 ${i + 1} 张照片`}
-            className={cn(
-              'group relative aspect-square overflow-hidden rounded-[8px] bg-gradient-to-br',
-              photo,
-            )}
+            className="group relative aspect-square overflow-hidden rounded-[8px] bg-canvas"
           >
+            <img
+              src={assetUrl(photo)}
+              alt={`现场照片 ${i + 1}`}
+              className="size-full object-cover"
+              loading="lazy"
+            />
             <span className="absolute bottom-1 right-1 rounded-[4px] bg-black/45 px-1 text-[10px] leading-4 text-white">
               {i + 1}
             </span>

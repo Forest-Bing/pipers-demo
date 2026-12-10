@@ -6,7 +6,6 @@ import { useStore } from '@/lib/store'
 import { auditApi, keypointsApi } from '@/lib/api'
 import { AUDIT_ACTION_LABEL, AUDIT_ACTION_TONE } from '@/lib/audit'
 import { KEYPOINT_TYPE_LABEL, type AuditLog, type Keypoint, type KeypointType } from '@/lib/mock/types'
-import { activePipeline } from '@/lib/mock/pipelines'
 import { formatDate, formatRelative, formatTime } from '@/lib/format'
 import { cn } from '@/lib/cn'
 
@@ -28,7 +27,8 @@ const KEYPOINT_DOT: Record<KeypointType, string> = {
 
 /** 画板 9「管理后台 · 概览」：一屏看清「有多少标记 / 有多少告警 / 台账规模 / 最近谁在动」 */
 export default function OverviewPage() {
-  const { marks, users } = useStore()
+  const { marks, users, pipelines } = useStore()
+  const activePipeline = pipelines[0]
   const [keypoints, setKeypoints] = useState<Keypoint[]>([])
   const [logs, setLogs] = useState<AuditLog[]>([])
 
@@ -91,7 +91,7 @@ export default function OverviewPage() {
       <div className="flex flex-wrap items-end gap-3">
         <h1 className="text-[20px] font-semibold text-ink">概览</h1>
         <p className="pb-0.5 text-[12px] text-ink-2">
-          {activePipeline.company} · {activePipeline.name}
+          {activePipeline?.company} · {activePipeline?.name}
         </p>
         <p className="ml-auto pb-0.5 text-[12px] tabular-nums text-ink-2">
           数据截至 {formatDate(new Date())} {formatTime(new Date())}
@@ -260,7 +260,7 @@ export default function OverviewPage() {
           </ul>
 
           <p className="mt-4 border-t border-card-line pt-3 text-[11px] leading-relaxed text-ink-2">
-            台账区间 K318—K323，覆盖 {activePipeline.name}
+            台账区间 K318—K323，覆盖 {activePipeline?.name ?? '当前管段'}
           </p>
         </section>
 

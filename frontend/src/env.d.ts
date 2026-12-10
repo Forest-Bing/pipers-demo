@@ -11,6 +11,11 @@ declare global {
     readonly VITE_AMAP_SECURITY_CODE?: string
     /** 自定义地图样式 ID（amap://styles/ 之后的部分），可空 */
     readonly VITE_AMAP_STYLE_ID?: string
+    /**
+     * 后端基址。**必须留空**：留空时走 Vite 代理（同源，不配 CORS），
+     * 也保证上传返回的相对路径在手机上可用。
+     */
+    readonly VITE_API_BASE?: string
   }
 
   interface Window {

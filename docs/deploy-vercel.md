@@ -1,3 +1,5 @@
+> **已废弃（2026-12-11）**：v1.4 起前后端均在本机运行，不做任何部署。本文仅作历史记录，勿按此操作。
+
 # 前端部署到 Vercel
 
 > 适用仓库：`Forest-Bing/pipers-demo`（monorepo：`frontend/` 是 React + Vite，`backend/` 是 FastAPI）

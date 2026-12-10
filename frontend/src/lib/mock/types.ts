@@ -74,7 +74,7 @@ export interface Mark {
   kind: MarkKind
   lng: number
   lat: number
-  /** 关键点编号 + 名称，如「SD-ZED-1021 · 3# 阀室」 */
+  /** 派生字段（前端 decorate 生成）：关键点编号 + 名称，如「SD-ZED-1021 · 3# 阀室」 */
   title: string
   description: string
   /** 派生字段，展示用：'120m' */
@@ -82,18 +82,20 @@ export interface Mark {
   /** 派生字段，展示用：'14:32' */
   time: string
   keypointId?: string
+  /** 后端返回的原料字段，供 decorate 拼 title */
+  keypointCode?: string
+  keypointName?: string
+  keypointType?: KeypointType
   creatorId: string
   creatorName: string
   creatorPosition: Position
   createdAt: string
-  /**
-   * 照片占位。真实接口为 Attachment[]，这里用 Tailwind 渐变类名模拟现场照片。
-   * TODO: 接后端后换成 attachments: Attachment[]
-   */
+  updatedAt?: string
+  /** 图片地址列表；上传返回的是相对路径 `/api/uploads/xxx.jpg`，展示时经 assetUrl 补 BASE */
   photos: string[]
-  /** 录音占位，仅有秒数 */
-  audio?: { duration: number }
-  /** 待同步（弱网草稿） */
+  /** 录音：url 为相对路径，duration 为秒 */
+  audio?: { url?: string; duration: number; size?: number }
+  /** 历史字段（弱网草稿），本轮不做草稿队列，恒为 undefined */
   pending?: boolean
 }
 

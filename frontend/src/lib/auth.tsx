@@ -7,104 +7,108 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { authApi, setApiActor } from './api'
-import { loadDb } from './api/db'
+import { ApiError, authApi, setAuthToken } from '@/lib/api'
 import type { User, UserRole } from './mock/types'
 
 /**
- * 演示期认证。
+ * 会话：`{token, user}` 存 localStorage（PRD 决策 D6：安全基线刻意从简，接受 XSS 风险）。
  *
- * - 校验手机号 + 密码（mock 库里的明文密码），管理员 / 普通用户用登录页的两个页签区分；
- * - 会话写 localStorage（PRD 决策 D6：token 存 localStorage，安全基线刻意从简）；
- * - 没有会话就是未登录：首次打开一律落在登录页，不会自动代入任何演示身份。
- *
- * TODO: 真实实现替换为 POST /api/auth/login，并保存服务端签发的 token。
+ * - 首帧直接从 localStorage 恢复，避免刷新时闪一下登录页；随后 `GET /api/auth/me` 复核，
+ *   401/403（token 过期或账号被停用）→ 清会话，交给路由守卫送回登录页。
+ * - 退出登录 = 清本地会话（后端没有 /auth/logout，D18）。
  */
 
 const SESSION_KEY = 'pipe.session'
 
 interface StoredSession {
-  userId: string | null
-  token?: string
+  token: string
+  user: User
 }
 
 interface AuthValue {
   user: User | null
   role: UserRole | null
-  /** 登录成功后返回用户；失败由 mock API 抛 ApiError */
+  /** 登录成功后返回用户；失败抛 ApiError（401 密码错 / 403 已停用或页签不符） */
   login: (phone: string, password: string, expectRole?: UserRole) => Promise<User>
   logout: () => void
 }
 
 const AuthContext = createContext<AuthValue | null>(null)
 
-const strip = (user: User): User => {
-  const { password: _password, ...rest } = user
-  return rest
-}
-
 function readSession(): StoredSession | null {
   try {
     const raw = localStorage.getItem(SESSION_KEY)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as StoredSession
-    const valid = parsed?.userId === null || typeof parsed?.userId === 'string'
-    return valid ? parsed : null
+    const parsed = JSON.parse(raw) as Partial<StoredSession>
+    if (typeof parsed?.token !== 'string' || !parsed.token) return null
+    if (!parsed.user || typeof parsed.user.id !== 'string') return null
+    return { token: parsed.token, user: parsed.user as User }
   } catch {
     return null
   }
 }
 
-function readStoredUser(): User | null {
-  const session = readSession()
-  // 没有任何会话（首次打开 / 已退出）→ 未登录，交给路由守卫送去登录页
-  if (!session || !session.userId) return null
-  const db = loadDb()
-  const found = db.users.find((u) => u.id === session.userId)
-  // 账号被删或被停用：会话作废，回到登录页
-  if (!found || found.status === 'disabled') return null
-  return strip(found)
-}
-
-function persist(user: User | null, token?: string) {
-  const session: StoredSession = { userId: user?.id ?? null, token }
+function persist(session: StoredSession | null): void {
   try {
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    else localStorage.removeItem(SESSION_KEY)
   } catch {
     // 隐私模式写不进去：不影响本次会话
   }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(() => {
-    const initial = readStoredUser()
-    setApiActor(initial)
+  const [session, setSession] = useState<StoredSession | null>(() => {
+    const initial = readSession()
+    // 同步注入 token，之后 StoreProvider 的首次请求就带得上
+    setAuthToken(initial?.token ?? null)
     return initial
   })
 
-  // 任何身份变化都要同步给 mock API（等价于真实接口里的 token 解析）
+  // 复核一次会话：token 过期 / 账号停用 → 清掉
   useEffect(() => {
-    setApiActor(user)
-  }, [user])
+    if (!session) return
+    let alive = true
+    void authApi
+      .me()
+      .then((user) => {
+        if (!alive) return
+        const next = { token: session.token, user }
+        persist(next)
+        setSession(next)
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setAuthToken(null)
+          persist(null)
+          setSession(null)
+        }
+      })
+    return () => {
+      alive = false
+    }
+    // 只在挂载时复核一次，登录后再复核没有意义
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const login = useCallback(async (phone: string, password: string, expectRole?: UserRole) => {
-    const { user: next, token } = await authApi.login({ phone, password, expectRole })
-    setApiActor(next)
-    persist(next, token)
-    setUser(next)
-    return next
+    const { user, token } = await authApi.login({ phone, password, expectRole })
+    setAuthToken(token)
+    persist({ token, user })
+    setSession({ token, user })
+    return user
   }, [])
 
   const logout = useCallback(() => {
+    setAuthToken(null)
     persist(null)
-    setApiActor(null)
-    setUser(null)
-    void authApi.logout()
+    setSession(null)
   }, [])
 
   const value = useMemo<AuthValue>(
-    () => ({ user, role: user?.role ?? null, login, logout }),
-    [user, login, logout],
+    () => ({ user: session?.user ?? null, role: session?.user.role ?? null, login, logout }),
+    [session, login, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

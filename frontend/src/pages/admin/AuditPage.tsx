@@ -27,6 +27,7 @@ type ActionFilter = 'all' | AuditLog['action']
 export default function AuditPage() {
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
   const [keyword, setKeyword] = useState('')
   const [action, setAction] = useState<ActionFilter>('all')
@@ -37,10 +38,14 @@ export default function AuditPage() {
 
   const load = async () => {
     setLoading(true)
+    setError('')
     try {
-      // 演示数据量小，一次取全，筛选留在内存里做（真实接口应把条件带到 query 上）
-      const all = await auditApi.list({ page: 1, pageSize: 1000 })
+      // 后端 pageSize 上限 100（超过直接 422）。演示数据量小，一次取最近 100 条，筛选留在内存里做
+      const all = await auditApi.list({ page: 1, pageSize: 100 })
       setLogs(all.rows)
+    } catch (err) {
+      setLogs([])
+      setError(err instanceof Error ? err.message : '审计日志加载失败')
     } finally {
       setLoading(false)
     }
@@ -167,6 +172,12 @@ export default function AuditPage() {
         </div>
         <p className="text-[12px] text-ink-2">日志只读，不提供编辑与删除</p>
       </div>
+
+      {error ? (
+        <p role="alert" className="mt-3 rounded-[8px] bg-alert/[0.08] px-3 py-2 text-[12px] text-alert">
+          {error}
+        </p>
+      ) : null}
 
       <div className="card mt-3 overflow-hidden">
         <table className="w-full border-collapse text-[13px]">

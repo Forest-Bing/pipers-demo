@@ -15,6 +15,7 @@ import {
 import UserFormModal from '@/components/admin/UserFormModal'
 import { useStore } from '@/lib/store'
 import { useAuth } from '@/lib/auth'
+import { usersApi } from '@/lib/api'
 import { POSITIONS, type Position, type User, type UserStatus } from '@/lib/mock/types'
 import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -34,6 +35,11 @@ export default function UsersPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
 
+  // 表格数据来自服务端真分页；筛选条件变化时重新查
+  const [rows, setRows] = useState<User[]>([])
+  const [total, setTotal] = useState(0)
+  const [reloadKey, setReloadKey] = useState(0)
+
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<User | undefined>(undefined)
   const [resetTarget, setResetTarget] = useState<User | null>(null)
@@ -43,31 +49,44 @@ export default function UsersPage() {
     setPage(1)
   }, [keyword, position, status, from, to, pageSize])
 
+  useEffect(() => {
+    let alive = true
+    // 输入框防抖，避免每敲一个字打一次库
+    const timer = window.setTimeout(() => {
+      void usersApi
+        .query({
+          page,
+          pageSize,
+          keyword: keyword.trim() || undefined,
+          position: position === 'all' ? undefined : position,
+          status: status === 'all' ? undefined : status,
+          createdFrom: from || undefined,
+          createdTo: to || undefined,
+        })
+        .then((res) => {
+          if (!alive) return
+          setRows(res.rows)
+          setTotal(res.total)
+        })
+        .catch(() => {
+          // 失败提示由 store 的 toast 统一兜底，这里不再叠一条
+        })
+    }, 200)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [page, pageSize, keyword, position, status, from, to, reloadKey])
+
+  /** 统计卡用全量（53 条，一次取满），不随分页变化 */
   const stats = useMemo(
     () => ({
       active: users.filter((u) => u.status === 'active').length,
       disabled: users.filter((u) => u.status === 'disabled').length,
-      thisMonth: users.filter((u) => u.createdAt.startsWith('2026-11')).length,
+      thisMonth: users.filter((u) => u.createdAt.startsWith(new Date().toISOString().slice(0, 7))).length,
     }),
     [users],
   )
-
-  const filtered = useMemo(() => {
-    const kw = keyword.trim().toLowerCase()
-    return users.filter((u) => {
-      if (kw && !u.name.toLowerCase().includes(kw) && !u.phone.includes(kw)) return false
-      if (position !== 'all' && u.position !== position) return false
-      if (status !== 'all' && u.status !== status) return false
-      const day = u.createdAt.slice(0, 10)
-      if (from && day < from) return false
-      if (to && day > to) return false
-      return true
-    })
-  }, [users, keyword, position, status, from, to])
-
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
-  const safePage = Math.min(page, pageCount)
-  const rows = filtered.slice((safePage - 1) * pageSize, safePage * pageSize)
 
   const openCreate = () => {
     setEditing(undefined)
@@ -86,7 +105,13 @@ export default function UsersPage() {
     if (!updated) return
     toast(next === 'disabled' ? '账号已停用' : '账号已启用')
     setStatusTarget(null)
+    setReloadKey((k) => k + 1)
   }
+
+  // 新增 / 编辑弹窗关闭后重查一次，让表格立刻反映变化
+  useEffect(() => {
+    if (!formOpen) setReloadKey((k) => k + 1)
+  }, [formOpen])
 
   return (
     <AdminLayout breadcrumb={['系统管理', '用户管理']}>
@@ -249,8 +274,8 @@ export default function UsersPage() {
 
         <div className="border-t border-card-line px-4 py-2.5">
           <Pagination
-            total={filtered.length}
-            page={safePage}
+            total={total}
+            page={page}
             pageSize={pageSize}
             onPageChange={setPage}
             onPageSizeChange={setPageSize}
@@ -284,6 +309,7 @@ export default function UsersPage() {
                 if (!password) return
                 toast(`密码已重置：${password}`, 'success')
                 setResetTarget(null)
+                setReloadKey((k) => k + 1)
               }}
             >
               重置密码

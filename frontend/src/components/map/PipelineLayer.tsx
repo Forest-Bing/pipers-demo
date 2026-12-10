@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { loadAMap } from '@/lib/amap'
 import { useMapInstance } from '@/lib/map-runtime'
-import { pipelines } from '@/lib/mock/pipelines'
+import { useStore } from '@/lib/store'
 
 /**
  * 管道线图层（PRD 决策 D10）。
@@ -19,6 +19,8 @@ import { pipelines } from '@/lib/mock/pipelines'
  */
 export default function PipelineLayer() {
   const map = useMapInstance()
+  // 管段几何来自后端（pipelines.path 顶点串，GCJ-02）
+  const { pipelines } = useStore()
 
   useEffect(() => {
     if (!map) return
@@ -60,7 +62,7 @@ export default function PipelineLayer() {
       })
       lines.length = 0
     }
-  }, [map])
+  }, [map, pipelines])
 
   return null
 }

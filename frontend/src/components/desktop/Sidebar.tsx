@@ -8,6 +8,7 @@ import type { KindFilter } from '@/lib/mock/types'
 import { MAP_CENTER } from '@/lib/amap'
 import { distanceMeters } from '@/lib/geo'
 import { cn } from '@/lib/cn'
+import { assetUrl } from '@/lib/api/http'
 
 export default function Sidebar() {
   const navigate = useNavigate()
@@ -118,8 +119,17 @@ export default function Sidebar() {
               </p>
               <p className="mt-1 text-[11px] text-ink-2">{mark.distance}</p>
             </div>
-            {/* 设计稿此处为现场照片缩略图；资源未随 D2C 导出，暂用渐变占位 */}
-            <span className="mt-0.5 size-11 shrink-0 rounded-[8px] bg-gradient-to-br from-map-green to-map-water" />
+            {/* 现场照片缩略图：有图取第一张（相对路径经 assetUrl 补 BASE），无图退回渐变占位 */}
+            {mark.photos[0] ? (
+              <img
+                src={assetUrl(mark.photos[0])}
+                alt="现场照片"
+                loading="lazy"
+                className="mt-0.5 size-11 shrink-0 rounded-[8px] bg-canvas object-cover"
+              />
+            ) : (
+              <span className="mt-0.5 size-11 shrink-0 rounded-[8px] bg-gradient-to-br from-map-green to-map-water" />
+            )}
           </li>
         ))}
       </ul>

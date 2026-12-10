@@ -14,8 +14,8 @@ import {
 } from '@/components/ui'
 import { useStore } from '@/lib/store'
 import { useAuth } from '@/lib/auth'
+import { assetUrl } from '@/lib/api/http'
 import { formatDateTime } from '@/lib/format'
-import { cn } from '@/lib/cn'
 
 /** 画板 6「标记详情」：地图 55% + 玻璃面板 45% */
 export default function MarkDetailPage() {
@@ -24,6 +24,7 @@ export default function MarkDetailPage() {
   const { marks, deleteMark, toast } = useStore()
   const { user } = useAuth()
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [preview, setPreview] = useState<string | null>(null)
 
   const mark = marks.find((m) => m.id === id)
 
@@ -45,7 +46,7 @@ export default function MarkDetailPage() {
   }
 
   // 铁律 9：非本人创建的标记不显示「编辑」「删除」
-  const isOwner = mark.creatorId === (user?.id ?? 'u-zhang')
+  const isOwner = Boolean(user && mark.creatorId === user.id)
 
   const handleDelete = async () => {
     const ok = await deleteMark(mark.id)
@@ -111,9 +112,16 @@ export default function MarkDetailPage() {
                   key={i}
                   type="button"
                   aria-label={`查看第 ${i + 1} 张照片`}
-                  onClick={() => toast('大图预览建设中')}
-                  className={cn('h-[96px] w-[96px] shrink-0 rounded-[8px] bg-gradient-to-br', photo)}
-                />
+                  onClick={() => setPreview(photo)}
+                  className="h-[96px] w-[96px] shrink-0 overflow-hidden rounded-[8px] bg-canvas"
+                >
+                  <img
+                    src={assetUrl(photo)}
+                    alt={`现场照片 ${i + 1}`}
+                    className="size-full object-cover"
+                    loading="lazy"
+                  />
+                </button>
               ))}
             </div>
             <span className="pointer-events-none absolute bottom-2.5 right-1.5 rounded-[4px] bg-black/45 px-1 text-[10px] leading-4 text-white">
@@ -124,9 +132,20 @@ export default function MarkDetailPage() {
 
         {mark.audio ? (
           <div className="mt-3">
-            <AudioBar duration={mark.audio.duration} />
+            <AudioBar duration={mark.audio.duration} src={mark.audio.url} />
           </div>
         ) : null}
+
+        {/* 大图预览：点缩略图弹全屏 */}
+        <Modal open={Boolean(preview)} onClose={() => setPreview(null)} width={720}>
+          {preview ? (
+            <img
+              src={assetUrl(preview)}
+              alt="现场照片"
+              className="max-h-[75dvh] w-full rounded-[12px] object-contain"
+            />
+          ) : null}
+        </Modal>
 
         <div className="mt-4 border-t border-hairline pt-3">
           <p className="text-[13px] text-ink">
