@@ -24,7 +24,7 @@ const COLUMNS = ['姓名', '职位', '手机号', '角色', '状态', '创建时
 
 /** 画板 10「管理后台 · 用户管理」 */
 export default function UsersPage() {
-  const { users, updateUser, resetUserPassword, toast } = useStore()
+  const { users, updateUser, resetUserPassword, refresh, toast } = useStore()
   const { user: me } = useAuth()
 
   const [keyword, setKeyword] = useState('')
@@ -112,6 +112,18 @@ export default function UsersPage() {
   useEffect(() => {
     if (!formOpen) setReloadKey((k) => k + 1)
   }, [formOpen])
+
+  // AI 对话里确认执行了变更单：表格和顶部统计都得重新拉一次。
+  // 用 window 事件而不是引 store，两边互不依赖，页面上没有 AI 面板时也不报错。
+  // 统计卡读的是 store 的全量 users，所以光刷本页的 rows 不够。
+  useEffect(() => {
+    const reload = () => {
+      setReloadKey((k) => k + 1)
+      void refresh()
+    }
+    window.addEventListener('pipe:users-changed', reload)
+    return () => window.removeEventListener('pipe:users-changed', reload)
+  }, [refresh])
 
   return (
     <AdminLayout breadcrumb={['系统管理', '用户管理']}>

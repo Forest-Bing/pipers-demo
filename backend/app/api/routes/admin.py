@@ -7,19 +7,19 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import AdminUser, DbSession, require_admin
 from app.core.security import hash_password
-from app.db.models import AuditLog, Keypoint, Mark, User
+from app.db.models import AuditLog, Mark, User
 from app.schemas.map_data import MarkOut
 from app.schemas.user import AuditLogOut, PasswordOut, UserCreate, UserOut, UserUpdate
-from app.services import audit
+from app.services import analytics, audit
 from app.shared.pagination import Page, paginate
 
 # 重置密码用的字符集：去掉易混的 0/O/1/l/I
@@ -48,21 +48,24 @@ def list_users(
     createdFrom: date | None = Query(None, description="创建日期下限（含当天）"),
     createdTo: date | None = Query(None, description="创建日期上限（含当天）"),
 ) -> Page[UserOut]:
+    # 过滤条件走语义层，与 AI 工具共用同一套口径
     stmt = select(User)
-    kw = (keyword or "").strip()
-    if kw:
-        like = f"%{kw}%"
-        stmt = stmt.where(or_(User.name.ilike(like), User.phone.ilike(like)))
-    if position:
-        stmt = stmt.where(User.position == position)
-    if status:
-        stmt = stmt.where(User.status == status)
-    # 前端是两个原生 <input type="date">，按本机时区取整日边界（含首含尾）
-    if createdFrom:
-        stmt = stmt.where(User.created_at >= datetime.combine(createdFrom, time.min).astimezone())
-    if createdTo:
-        upper = datetime.combine(createdTo + timedelta(days=1), time.min).astimezone()
-        stmt = stmt.where(User.created_at < upper)
+    try:
+        conds = analytics.build_filters(
+            "users",
+            {
+                "keyword": keyword,
+                "position": position,
+                "status": status,
+                "created_from": createdFrom,
+                "created_to": createdTo,
+            },
+        )
+    except analytics.AnalyticsError as exc:
+        # 注意：本函数的形参 status 遮蔽了 fastapi.status 模块，这里只能用字面量
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if conds:
+        stmt = stmt.where(*conds)
 
     total = _total(db, stmt)
     offset, page_size = paginate(page, pageSize)
@@ -86,19 +89,17 @@ def list_marks(
     keyword: str | None = Query(None, description="匹配描述 / 创建人 / 关键点编号"),
 ) -> Page[MarkOut]:
     stmt = select(Mark)
+    filters: dict[str, object] = {"keyword": keyword}
     if kind and kind != "all":
-        stmt = stmt.where(Mark.kind == kind)
-    kw = (keyword or "").strip()
-    if kw:
-        like = f"%{kw}%"
+        filters["kind"] = kind
+    try:
+        conds = analytics.build_filters("marks", filters)
+    except analytics.AnalyticsError as exc:
+        # 注意：本函数的形参 status 遮蔽了 fastapi.status 模块，这里只能用字面量
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if conds:
         # 用子查询而非 join，避免和 Mark.creator / Mark.keypoint 的 joined 加载打两次表
-        stmt = stmt.where(
-            or_(
-                Mark.description.ilike(like),
-                Mark.created_by_id.in_(select(User.id).where(User.name.ilike(like))),
-                Mark.keypoint_id.in_(select(Keypoint.id).where(Keypoint.code.ilike(like))),
-            )
-        )
+        stmt = stmt.where(*conds)
 
     total = _total(db, stmt)
     offset, page_size = paginate(page, pageSize)

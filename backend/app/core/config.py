@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     max_image_mb: int = 1
     max_audio_mb: int = 5
 
+    # —— LLM（DeepSeek / 任何 OpenAI 兼容端点）
+    llm_api_key: str = ""
+    llm_base_url: str = "https://api.deepseek.com"
+    llm_model: str = "deepseek-chat"
+    llm_timeout: int = 60
+    llm_max_rounds: int = 4
+    llm_max_tokens: int = 2048
+
+    # —— AI 只读 SQL 护栏
+    ai_sql_timeout_ms: int = 3000
+    ai_sql_row_cap: int = 200
+
     @field_validator("upload_dir", mode="after")
     @classmethod
     def _absolute_upload_dir(cls, value: Path) -> Path:

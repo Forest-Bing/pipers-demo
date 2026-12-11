@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Avatar } from '@/components/ui/Avatar'
+import { AiDock } from '@/components/ai/AiDock'
 import { useAuth } from '@/lib/auth'
 
 const NAV = [
@@ -137,6 +138,9 @@ export function AdminLayout({ breadcrumb, children, padded = true }: AdminLayout
           {children}
         </main>
       </div>
+
+      {/* AI 问答浮动窗：挂在布局上，后台每页都有 */}
+      <AiDock />
     </div>
   )
 }

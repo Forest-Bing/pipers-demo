@@ -82,6 +82,64 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 }
 
 /**
+ * SSE 流式请求（AI 问答用）。
+ *
+ * 用 `fetch` + `ReadableStream` 而不是 `EventSource`：EventSource 只能 GET、
+ * 不能带 Authorization 头，也不支持请求体。这里按 `\n\n` 切帧、只认 `data:` 行，
+ * 坏帧静默跳过——一帧解析失败不该让整个回答中断。
+ */
+export async function streamSse(
+  path: string,
+  json: unknown,
+  onEvent: (event: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: { ...headers(true), Accept: 'text/event-stream' },
+    body: JSON.stringify(json),
+    signal,
+  })
+  if (!res.ok) throw await toApiError(res)
+  if (!res.body) throw new ApiError(0, '当前浏览器不支持流式响应')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+
+      let cut = buffer.search(/\r?\n\r?\n/)
+      while (cut !== -1) {
+        const frame = buffer.slice(0, cut)
+        buffer = buffer.slice(cut).replace(/^\r?\n\r?\n/, '')
+
+        const data = frame
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart())
+          .join('\n')
+
+        if (data && data !== '[DONE]') {
+          try {
+            onEvent(JSON.parse(data) as Record<string, unknown>)
+          } catch {
+            // 非 JSON 帧（心跳 / 代理插入的内容）直接忽略
+          }
+        }
+        cut = buffer.search(/\r?\n\r?\n/)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/**
  * 单文件上传：multipart 直传后端，返回**相对路径**（决策 10 / D16）。
  * 不要改回预签名 / STS——后端只有 `POST /api/uploads` 这一条路。
  */
